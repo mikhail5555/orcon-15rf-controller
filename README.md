@@ -113,6 +113,8 @@ Defined in `platformio.ini`:
 1. Install [PlatformIO](https://platformio.org/) (`pip install platformio`).
    Optionally copy `src/secrets.h.example` to `src/secrets.h` (git-ignored) and
    put your Wi-Fi / MQTT credentials there — never edit them into `config.h`.
+   Local PlatformIO tweaks (e.g. `upload_port`) go in a git-ignored
+   `platformio_override.ini`, using the same `[env:...]` section names.
 2. First flash over USB (later updates go over Wi-Fi / OTA):
    ```bash
    pio run -e heltec_v3_cc1101_ota -t upload --upload-port COM5

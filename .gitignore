@@ -18,6 +18,7 @@ test/test_frames
 
 # Local secrets / overrides (keep real Wi-Fi/MQTT creds out of the repo)
 src/secrets.h
+platformio_override.ini
 
 # Scratch previews + large source art (the small embedded webp + header ship)
 _*.html

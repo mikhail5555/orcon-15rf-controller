@@ -52,9 +52,8 @@ void setup() {
     }
 
     orcon::begin(DEV_US_CLASS, DEV_US_SERIAL, DEV_FAN_CLASS, DEV_FAN_SERIAL);
-    radio::startReceive();
-
     net::begin();
+    radio::startReceive();   // after net::begin()'s Wi-Fi wait, so the UART backlog starts empty
     Serial.println("Ready.");
 }
 

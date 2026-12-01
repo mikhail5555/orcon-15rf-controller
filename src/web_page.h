@@ -185,6 +185,7 @@ table.peers{width:100%;border-collapse:collapse;font-size:13px}
 <div class="row"><b>Fan link</b><span id="fan">unknown</span></div>
 <div class="row"><b>RSSI</b><span><span id="rssi">–</span> dBm</span></div>
 <div class="row"><b>Radio</b><span id="radio">–</span></div>
+<div class="row"><b>MQTT</b><span id="mqst">–</span></div>
 <div class="row"><b>CC1101</b><span id="cc">–</span></div><button style="width:100%;margin-top:8px" data-selftest>Start TX self-test (Away&#8644;High, 2 min)</button>
 <button style="width:100%;margin-top:8px" data-connect>Connect / RF-check (send RQ 0001)</button>
 <button style="width:100%;margin-top:8px" data-status>Read live status (RQ 31DA)</button>
@@ -294,6 +295,7 @@ function refresh(){fetch('/api/state').then(r=>r.json()).then(s=>{
  if($('#domdiag'))$('#domdiag').textContent='domoticz/out: '+(s.dom_rx||0)+' msgs'+(s.dom_last?(' · last idx '+s.dom_last):'');
  if($('#filtrow'))$('#filtrow').style.display=(s.show_filter===false)?'none':'';
  $('#rssi').textContent=num(s.rssi);$('#radio').textContent=s.radio||'';
+ $('#mqst').innerHTML=!s.mqtt_host?'not set':(s.mqtt_connected?'<span style="color:var(--ok)">connected</span>':'<span style="color:var(--warn)">disconnected</span>')+' · '+s.mqtt_host;
  ('cc1101' in s)?($('#cc').textContent=(s.cc1101===0||s.cc1101===255)?('not found ('+s.cc1101+')'):('0x'+s.cc1101.toString(16)+' OK')):($('#cc').textContent='n/a');
  $('#dot').className='dot'+(s.online?' on':'');
  document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('sel',b.dataset.m===s.mode));
@@ -352,8 +354,16 @@ button{cursor:pointer;margin-top:14px}button.go{background:var(--acc);border-col
 <label><input type="checkbox" id="show" style="width:auto;margin-right:6px">show password</label>
 </div>
 <div class="card">
-<label>MQTT broker host (optional)</label>
-<input id="mqtt" placeholder="e.g. 192.168.1.10  (blank = keep current)">
+<div class="row">
+<div style="flex:3"><label>MQTT broker host</label><input id="mqtt" placeholder="e.g. 192.168.1.10"></div>
+<div style="flex:1"><label>Port</label><input id="mqport" type="number" min="1" max="65535" placeholder="1883"></div>
+</div>
+<label>MQTT username (blank = no login)</label>
+<input id="mquser" autocomplete="off">
+<label>MQTT password</label>
+<input id="mqpass" type="password" autocomplete="new-password" placeholder="blank = keep current password">
+<label>Base topic</label>
+<input id="mqtopic" placeholder="orcon15rf">
 <div id="curcfg" class="small" style="margin-top:6px"></div>
 </div>
 <button class="go" id="save">Save &amp; reboot</button>
@@ -363,7 +373,13 @@ button{cursor:pointer;margin-top:14px}button.go{background:var(--acc);border-col
 <script>
 const $=s=>document.querySelector(s);
 $('#show').onchange=e=>$('#pass').type=e.target.checked?'text':'password';
-fetch('/api/netcfg').then(r=>r.json()).then(c=>{if(c.mqtt)$('#mqtt').value=c.mqtt;if($('#curcfg'))$('#curcfg').textContent='Current: WiFi “'+(c.ssid||'—')+'”, MQTT '+(c.mqtt||'not set');}).catch(()=>{});
+fetch('/api/netcfg').then(r=>r.json()).then(c=>{
+ $('#mqtt').value=c.mqtt||'';$('#mqport').value=c.mqtt_port||1883;
+ $('#mquser').value=c.mqtt_user||'';$('#mqtopic').value=c.mqtt_topic||'';
+ if(!c.mqtt_pass_set)$('#mqpass').placeholder='no password set';
+ $('#curcfg').textContent='Current: WiFi “'+(c.ssid||'—')+'”, MQTT '+(c.mqtt||'not set')+
+  (c.mqtt?(c.mqtt_connected?' (connected)':' (not connected)'):'');
+}).catch(()=>{});
 function scan(){
  $('#rescan').textContent='…';
  fetch('/api/scan').then(r=>r.json()).then(list=>{
@@ -377,14 +393,14 @@ function scan(){
 $('#rescan').onclick=scan;
 $('#save').onclick=()=>{
  const ssid=$('#ssidManual').value.trim()||$('#ssid').value;
- const mqtt=$('#mqtt').value.trim();
- if(!ssid && !mqtt){$('#msg').textContent='Enter a network and/or an MQTT host.';return;}
  $('#msg').textContent='Saving…';
  fetch('/api/wifi',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({ssid:ssid,pass:$('#pass').value,mqtt:mqtt})})
+  body:JSON.stringify({ssid:ssid,pass:$('#pass').value,mqtt:$('#mqtt').value.trim(),
+   mqtt_port:+$('#mqport').value||0,mqtt_user:$('#mquser').value.trim(),
+   mqtt_pass:$('#mqpass').value,mqtt_topic:$('#mqtopic').value.trim()})})
  .then(r=>r.json()).then(()=>{
   $('#msg').className='ok small';
-  $('#msg').innerHTML=ssid?('Saved. Rebooting and joining <b>'+ssid+'</b>.'):'Saved MQTT host. Rebooting — WiFi unchanged.';
+  $('#msg').innerHTML=ssid?('Saved. Rebooting and joining <b>'+ssid+'</b>.'):'Saved MQTT settings. Rebooting — WiFi unchanged.';
  }).catch(()=>{$('#msg').textContent='Save failed — try again.';});
 };
 scan();

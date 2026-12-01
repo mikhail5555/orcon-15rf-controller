@@ -46,7 +46,8 @@ static uint32_t g_lastMqtt  = 0;
 static uint32_t g_rebootAt  = 0;
 static char     g_ip[24]    = "0.0.0.0";
 
-static String   g_ssid, g_pass, g_mqttHost;
+static String   g_ssid, g_pass, g_mqttHost, g_mqttUser, g_mqttPass, g_mqttTopic;
+static uint16_t g_mqttPort = MQTT_PORT;
 static bool     g_maskIds   = true;   // mask device IDs in the UI (privacy, default on)
 static bool     g_showFilter = true;  // show the filter row (some units never report it)
 
@@ -68,7 +69,11 @@ static void loadConfig() {
     prefs.begin("orcon", true);
     g_ssid     = prefs.getString("ssid", WIFI_SSID);
     g_pass     = prefs.getString("pass", WIFI_PASSWORD);
-    g_mqttHost = prefs.getString("mqtt", MQTT_HOST);
+    g_mqttHost  = prefs.getString("mqtt", MQTT_HOST);
+    g_mqttPort  = prefs.getUShort("mqport", MQTT_PORT);
+    g_mqttUser  = prefs.getString("mquser", MQTT_USER);
+    g_mqttPass  = prefs.getString("mqpass", MQTT_PASS);
+    g_mqttTopic = prefs.getString("mqtopic", MQTT_BASE_TOPIC);
     uint8_t  uc = prefs.getUInt("uc", DEV_US_CLASS);
     uint32_t us = prefs.getUInt("us", 0);        // 0 => never stored -> generate a unique one
     uint8_t  fc = prefs.getUInt("fc", DEV_FAN_CLASS);
@@ -102,13 +107,22 @@ static void saveKeeper() {
     prefs.putBool("ar", orcon::autoRestore());
     prefs.end();
 }
-static void saveWifi(const char* ssid, const char* pass, const char* mqtt) {
-    // Only overwrite a field that was actually provided — otherwise a blank
-    // (e.g. saving just the MQTT host) would wipe the stored WiFi credentials.
+// Absent fields are kept. Blank text is kept too, except the MQTT user:
+// clearing it means "connect without login".
+static void saveNetConfig(JsonDocument& d) {
     prefs.begin("orcon", false);
-    if (ssid && strlen(ssid)) prefs.putString("ssid", ssid);
-    if (pass && strlen(pass)) prefs.putString("pass", pass);
-    if (mqtt && strlen(mqtt)) prefs.putString("mqtt", mqtt);
+    auto putText = [&](const char* field, const char* key) {
+        const char* v = d[field] | "";
+        if (*v) prefs.putString(key, v);
+    };
+    putText("ssid", "ssid");
+    putText("pass", "pass");
+    putText("mqtt", "mqtt");
+    putText("mqtt_pass", "mqpass");
+    putText("mqtt_topic", "mqtopic");
+    if (!d["mqtt_user"].isNull()) prefs.putString("mquser", d["mqtt_user"] | "");
+    uint16_t port = d["mqtt_port"] | 0;
+    if (port) prefs.putUShort("mqport", port);
     prefs.end();
 }
 static void saveIds(uint8_t uc, uint32_t us, uint8_t fc, uint32_t fs) {
@@ -186,6 +200,8 @@ static void buildStateJson(char* out, size_t cap) {
     d["rx_bad_frames"]  = ramses::badFrameCount();
     d["radio"]     = radio::name();
     d["online"]    = (millis() - s.lastRxMs) < 600000UL && s.lastRxMs != 0;
+    d["mqtt_host"] = g_mqttHost;
+    d["mqtt_connected"] = mqttConnected();
     d["cmd_mode"]  = orcon::modeName(s.cmdMode);
     d["selftest"]  = s.selftest;
     d["fan_age"]   = s.lastFanMs ? (int)((millis() - s.lastFanMs) / 1000) : -1;
@@ -320,7 +336,7 @@ static void handleUpdateUpload() {
 static void handleUpdateDone() {
     bool ok = !Update.hasError();
     server.sendHeader("Connection", "close");
-    server.send(200, "application/json", ok ? "{\"ok\":1}" : "{\"ok\":0}");
+    server.send(ok ? 200 : 500, "application/json", ok ? "{\"ok\":1}" : "{\"ok\":0}");
     if (ok) g_rebootAt = millis() + 1500;   // reboot into the new firmware
 }
 
@@ -351,11 +367,16 @@ static void handlePeers() {
     String out; serializeJson(d, out);
     server.send(200, "application/json", out);
 }
-static void handleNetCfg() {   // current WiFi SSID + MQTT host, to prefill the setup page
+static void handleNetCfg() {   // prefills the setup page; never returns passwords
     JsonDocument d;
     d["ssid"] = g_ssid;
     d["mqtt"] = g_mqttHost;
-    char buf[192]; serializeJson(d, buf, sizeof(buf));
+    d["mqtt_port"]  = g_mqttPort;
+    d["mqtt_user"]  = g_mqttUser;
+    d["mqtt_pass_set"] = g_mqttPass.length() > 0;
+    d["mqtt_topic"] = g_mqttTopic;
+    d["mqtt_connected"] = mqttConnected();
+    char buf[384]; serializeJson(d, buf, sizeof(buf));
     server.send(200, "application/json", buf);
 }
 static void handleCmd() {
@@ -409,19 +430,13 @@ static void handleScan() {
     WiFi.scanDelete();
 }
 
-// POST /api/wifi {ssid,pass,mqtt} -> save + reboot
+// POST /api/wifi {ssid,pass,mqtt,mqtt_port,mqtt_user,mqtt_pass,mqtt_topic} -> save + reboot
 static void handleWifiSave() {
     JsonDocument d;
     if (deserializeJson(d, server.arg("plain"))) {
         server.send(400, "application/json", "{\"err\":\"bad json\"}"); return;
     }
-    String ssid = d["ssid"] | "";
-    String pass = d["pass"] | "";
-    String mqtt = d["mqtt"] | "";
-    if (ssid.length() == 0 && pass.length() == 0 && mqtt.length() == 0) {
-        server.send(400, "application/json", "{\"err\":\"nothing to save\"}"); return;
-    }
-    saveWifi(ssid.c_str(), pass.c_str(), mqtt.c_str());
+    saveNetConfig(d);
     server.send(200, "application/json", "{\"ok\":1}");
     g_rebootAt = millis() + 1200;
 }
@@ -467,6 +482,8 @@ static void mqttCallback(char* topic, byte* payload, unsigned int len) {
     applyCommand(d);
 }
 #if MQTT_ENABLED
+static String mqttTopic(const char* leaf) { return g_mqttTopic + "/" + leaf; }
+
 // ---- Home Assistant MQTT auto-discovery (Domoticz reads the same format) ----
 static void addDev(JsonDocument& d) {
     JsonObject dev = d["dev"].to<JsonObject>();
@@ -486,7 +503,7 @@ static void pubSensor(const char* oid, const char* name, const char* key,
     JsonDocument d;
     d["name"]    = name;
     d["uniq_id"] = String("orcon_") + oid;
-    d["stat_t"]  = MQTT_BASE_TOPIC "/state";
+    d["stat_t"]  = mqttTopic("state");
     d["val_tpl"] = String("{{ value_json.") + key + " }}";
     if (unit && *unit) d["unit_of_meas"] = unit;
     if (dcla && *dcla) d["dev_cla"]      = dcla;
@@ -497,7 +514,7 @@ static void pubBinary(const char* oid, const char* name, const char* tpl, const 
     JsonDocument d;
     d["name"]    = name;
     d["uniq_id"] = String("orcon_") + oid;
-    d["stat_t"]  = MQTT_BASE_TOPIC "/state";
+    d["stat_t"]  = mqttTopic("state");
     d["val_tpl"] = tpl;
     d["pl_on"]   = "ON";
     d["pl_off"]  = "OFF";
@@ -510,9 +527,9 @@ static void pubSelect(const char* oid, const char* name, const char* valTpl,
     JsonDocument d;
     d["name"]    = name;
     d["uniq_id"] = String("orcon_") + oid;
-    d["stat_t"]  = MQTT_BASE_TOPIC "/state";
+    d["stat_t"]  = mqttTopic("state");
     d["val_tpl"] = valTpl;
-    d["cmd_t"]   = MQTT_BASE_TOPIC "/cmd";
+    d["cmd_t"]   = mqttTopic("cmd");
     d["cmd_tpl"] = cmdTpl;
     JsonArray o = d["options"].to<JsonArray>();
     for (int i = 0; i < nopts; i++) o.add(opts[i]);
@@ -550,10 +567,10 @@ static void mqttReconnect() {
     if (millis() - g_lastMqtt < backoff) return;
     g_lastMqtt = millis();
     String cid = "orcon15rf-" + String((uint32_t)ESP.getEfuseMac(), HEX);
-    bool ok = strlen(MQTT_USER)
-        ? mqtt.connect(cid.c_str(), MQTT_USER, MQTT_PASS)
+    bool ok = g_mqttUser.length()
+        ? mqtt.connect(cid.c_str(), g_mqttUser.c_str(), g_mqttPass.c_str())
         : mqtt.connect(cid.c_str());
-    if (ok) { mqtt.subscribe(MQTT_BASE_TOPIC "/cmd"); mqtt.subscribe("domoticz/out"); publishDiscovery(); g_dirty = true; backoff = 5000; }
+    if (ok) { mqtt.subscribe(mqttTopic("cmd").c_str()); mqtt.subscribe("domoticz/out"); publishDiscovery(); g_dirty = true; backoff = 5000; }
     else    { backoff = backoff < 300000 ? backoff * 2 : 300000; }
 #endif
 }
@@ -615,6 +632,7 @@ static void startOta() {
 static void wifiConnect() {
     g_apMode = (g_ssid.length() == 0);
     if (!g_apMode) {
+        WiFi.setHostname("orcon15rf");
         WiFi.mode(WIFI_STA);
         WiFi.setAutoReconnect(true);
         WiFi.begin(g_ssid.c_str(), g_pass.c_str());
@@ -688,7 +706,7 @@ void begin() {
     server.begin();
 
 #if MQTT_ENABLED
-    mqtt.setServer(g_mqttHost.c_str(), MQTT_PORT);
+    mqtt.setServer(g_mqttHost.c_str(), g_mqttPort);
     mqtt.setCallback(mqttCallback);
     mqtt.setBufferSize(1536);  // room for the full state JSON out + domoticz/out msgs in
     mqtt.setSocketTimeout(2);     // cap a blocking connect() at 2s (don't starve RX)
@@ -714,7 +732,7 @@ bool        mqttConnected() {
 void publishState() {
     char buf[1400]; buildStateJson(buf, sizeof(buf));
 #if MQTT_ENABLED
-    if (mqtt.connected()) mqtt.publish(MQTT_BASE_TOPIC "/state", buf, true);
+    if (mqtt.connected()) mqtt.publish(mqttTopic("state").c_str(), buf, true);
 #endif
     oledDraw();
     g_dirty = false;
