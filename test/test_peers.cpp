@@ -32,6 +32,7 @@ int main(){
     CHECK(c.count==2 && strstr(c.last,"1298 003 00027F") && c.rssi==-61 && !peers::dirty(),
           "known sender's later broadcast updates its last message");
     CHECK(c.co2==639 && c.demand==0x7E, "keeps latest CO2 and demand (first 31E0 element) from different frames");
+    CHECK(c.requested==0xAA, "requested speed comes from the second 31E0 element");
     CHECK(peers::at(0).mode==(int8_t)Mode::High && peers::at(0).co2==-1, "remote's mode recorded, no CO2");
 
     Frame fromFanStatus = make1298(remote, 0); fromFanStatus.addr[0]=fan; fromFanStatus.addr[2]=fan;

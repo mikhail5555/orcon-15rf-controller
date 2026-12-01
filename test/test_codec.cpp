@@ -164,6 +164,24 @@ static void test_corrupt_stop_keeps_next_frame() {
     CHECK(ok && sameFrame(f, g) && consumed == 2 * wn, "second copy decodes");
 }
 
+static void test_false_sync_without_stop_is_skipped() {
+    printf("\n== false SYNC with no STOP does not block the buffer ==\n");
+    Frame f = makeFan22F1(0x03);
+    uint8_t logical[MAX_LOGICAL];
+    size_t ln = buildLogical(f, logical, sizeof(logical));
+    uint8_t wire[MAX_WIRE];
+    size_t wn = wireFromLogical(logical, ln, wire, sizeof(wire));
+    uint8_t stream[MAX_WIRE + 64];
+    memcpy(stream, SYNC, 5);
+    memset(stream + 5, 0xAA, MAX_WIRE);
+    size_t partial = 20;
+    memcpy(stream + 5 + MAX_WIRE, wire, partial);
+    size_t n = 5 + MAX_WIRE + partial;
+    Frame g; size_t consumed = 0;
+    bool ok = extractWireFrame(stream, n, &consumed, g);
+    CHECK(!ok && consumed == 5 + MAX_WIRE, "skips the false SYNC, keeps the partial real frame");
+}
+
 static void test_manchester_table() {
     printf("\n== Manchester table integrity ==\n");
     bool distinct = true;
@@ -193,6 +211,7 @@ int main() {
     test_corrupt_first_sync_byte();
     test_sync_bit_tolerance();
     test_corrupt_stop_keeps_next_frame();
+    test_false_sync_without_stop_is_skipped();
     const char* verdict = failures ? "FAILED" : "ALL PASSED";
     const char* plural  = (failures == 1) ? "" : "s";
     printf("\n%s (%d failure%s)\n", verdict, failures, plural);

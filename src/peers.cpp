@@ -62,6 +62,7 @@ static void recordReading(Peer& p, const ramses::Frame& f) {
             break;
         case 0x31E0:   // 4-byte elements [idx][flags][demand 0..200][?]
             if (f.len >= 3 && b[2] <= 200) p.demand = b[2];
+            if (f.len >= 7 && b[6] <= 200) p.requested = b[6];
             break;
         case 0x22F1:
             if (f.len >= 2 && b[1] <= 7) p.mode = (int8_t)b[1];

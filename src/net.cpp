@@ -361,6 +361,7 @@ static void handlePeers() {
         o["s"]   = p.last;
         if (p.co2 >= 0)      o["co2"]  = p.co2;
         if (p.demand >= 0)   o["dem"]  = p.demand / 2.0;
+        if (p.requested >= 0) o["req"] = p.requested / 2.0;
         if (p.mode >= 0)     o["mode"] = orcon::modeName((orcon::Mode)p.mode);
         if (p.humidity >= 0) o["rh"]   = p.humidity;
     }
@@ -498,8 +499,12 @@ static void pubCfg(const char* comp, const char* oid, JsonDocument& d) {
     snprintf(topic, sizeof(topic), "homeassistant/%s/orcon15rf/%s/config", comp, oid);
     mqtt.publish(topic, (const uint8_t*)buf, n, true);
 }
+// HA entity categories: read-only entities may only be DIAGNOSTIC; CONFIG is for controls.
+static const char* const DIAGNOSTIC = "diagnostic";
+static const char* const CONFIG     = "config";
+
 static void pubSensor(const char* oid, const char* name, const char* key,
-                      const char* unit, const char* dcla) {
+                      const char* unit, const char* dcla, const char* category = nullptr) {
     JsonDocument d;
     d["name"]    = name;
     d["uniq_id"] = String("orcon_") + oid;
@@ -507,10 +512,12 @@ static void pubSensor(const char* oid, const char* name, const char* key,
     d["val_tpl"] = String("{{ value_json.") + key + " }}";
     if (unit && *unit) d["unit_of_meas"] = unit;
     if (dcla && *dcla) d["dev_cla"]      = dcla;
+    if (category)      d["ent_cat"]      = category;
     addDev(d);
     pubCfg("sensor", oid, d);
 }
-static void pubBinary(const char* oid, const char* name, const char* tpl, const char* dcla) {
+static void pubBinary(const char* oid, const char* name, const char* tpl, const char* dcla,
+                      const char* category = nullptr) {
     JsonDocument d;
     d["name"]    = name;
     d["uniq_id"] = String("orcon_") + oid;
@@ -519,11 +526,13 @@ static void pubBinary(const char* oid, const char* name, const char* tpl, const 
     d["pl_on"]   = "ON";
     d["pl_off"]  = "OFF";
     if (dcla && *dcla) d["dev_cla"] = dcla;
+    if (category)      d["ent_cat"] = category;
     addDev(d);
     pubCfg("binary_sensor", oid, d);
 }
 static void pubSelect(const char* oid, const char* name, const char* valTpl,
-                      const char* cmdTpl, const char** opts, int nopts) {
+                      const char* cmdTpl, const char** opts, int nopts,
+                      const char* category = nullptr) {
     JsonDocument d;
     d["name"]    = name;
     d["uniq_id"] = String("orcon_") + oid;
@@ -533,28 +542,117 @@ static void pubSelect(const char* oid, const char* name, const char* valTpl,
     d["cmd_tpl"] = cmdTpl;
     JsonArray o = d["options"].to<JsonArray>();
     for (int i = 0; i < nopts; i++) o.add(opts[i]);
+    if (category) d["ent_cat"] = category;
     addDev(d);
     pubCfg("select", oid, d);
 }
 static void publishDiscovery() {
     pubSensor("t_indoor",  "Indoor temperature",  "t_indoor",  "\xC2\xB0""C", "temperature");
     pubSensor("t_outdoor", "Outdoor temperature", "t_outdoor", "\xC2\xB0""C", "temperature");
-    pubSensor("t_supply",  "Supply temperature",  "t_supply",  "\xC2\xB0""C", "temperature");
-    pubSensor("t_exhaust", "Exhaust temperature", "t_exhaust", "\xC2\xB0""C", "temperature");
+    pubSensor("t_supply",  "Supply temperature",  "t_supply",  "\xC2\xB0""C", "temperature", DIAGNOSTIC);
+    pubSensor("t_exhaust", "Exhaust temperature", "t_exhaust", "\xC2\xB0""C", "temperature", DIAGNOSTIC);
     pubSensor("humidity",  "Humidity",            "humidity",  "%",   "humidity");
     pubSensor("co2",       "CO2",                 "co2",       "ppm", "carbon_dioxide");
-    pubSensor("supply",    "Supply fan",          "supply",    "%",   "");
-    pubSensor("exhaust",   "Exhaust fan",         "exhaust",   "%",   "");
-    pubSensor("filter",    "Filter remaining",    "filter",    "%",   "");
-    pubSensor("rssi",      "RF signal",           "rssi",      "dBm", "signal_strength");
-    pubBinary("bypass", "Bypass open", "{{ 'ON' if value_json.bypass else 'OFF' }}", "opening");
-    pubBinary("fault",  "Fault",       "{{ 'ON' if value_json.fault  else 'OFF' }}", "problem");
+    pubSensor("supply",    "Supply fan",          "supply",    "%",   "", DIAGNOSTIC);
+    pubSensor("exhaust",   "Exhaust fan",         "exhaust",   "%",   "", DIAGNOSTIC);
+    pubSensor("filter",    "Filter remaining",    "filter",    "%",   "", DIAGNOSTIC);
+    pubSensor("rssi",      "RF signal",           "rssi",      "dBm", "signal_strength", DIAGNOSTIC);
+    pubBinary("bypass", "Bypass open", "{{ 'ON' if value_json.bypass else 'OFF' }}", "opening", DIAGNOSTIC);
+    pubBinary("fault",  "Fault",       "{{ 'ON' if value_json.fault  else 'OFF' }}", "problem", DIAGNOSTIC);
     static const char* MODES[] = {"away","auto","low","medium","high","boost"};
     pubSelect("mode", "Mode", "{{ value_json.mode }}", "{\"mode\":\"{{ value }}\"}", MODES, 6);
     static const char* BYP[] = {"open","auto","close"};
     pubSelect("bypass_set", "Bypass control",
               "{{ 'open' if value_json.bypass else 'close' }}",
-              "{\"bypass\":\"{{ value }}\"}", BYP, 3);
+              "{\"bypass\":\"{{ value }}\"}", BYP, 3, CONFIG);
+}
+
+// ---- Household peers (remotes, CO2 sensors) as their own HA devices --------
+enum : uint8_t { PEER_CO2 = 1, PEER_RH = 2, PEER_DEMAND = 4, PEER_MODE = 8, PEER_RSSI = 16, PEER_REQUESTED = 32 };
+
+struct PeerMqtt { uint32_t id = 0; uint32_t count = 0; uint8_t announced = 0; };
+static PeerMqtt g_peerMqtt[peers::CAP];
+
+static uint8_t peerReadings(const peers::Peer& p) {
+    uint8_t m = PEER_RSSI;
+    if (p.co2 >= 0)      m |= PEER_CO2;
+    if (p.humidity >= 0) m |= PEER_RH;
+    if (p.demand >= 0)   m |= PEER_DEMAND;
+    if (p.requested >= 0) m |= PEER_REQUESTED;
+    if (p.mode >= 0)     m |= PEER_MODE;
+    return m;
+}
+
+static const char* peerKind(const peers::Peer& p) {
+    switch (p.id.cls) {
+        case 29: return "Remote";
+        case 37: return "CO2 sensor";
+        default: return "Device";
+    }
+}
+
+static String peerKey(const peers::Peer& p) {
+    char k[16]; snprintf(k, sizeof(k), "%02u_%06lu", p.id.cls, (unsigned long)p.id.serial);
+    return String(k);
+}
+
+static void pubPeerSensor(const peers::Peer& p, const char* key, const char* name,
+                          const char* unit, const char* dcla, const char* category = nullptr) {
+    String oid = "peer_" + peerKey(p) + "_" + key;
+    JsonDocument d;
+    d["name"]    = name;
+    d["uniq_id"] = "orcon_" + oid;
+    d["stat_t"]  = mqttTopic(("peers/" + peerKey(p)).c_str());
+    d["val_tpl"] = String("{{ value_json.") + key + " }}";
+    if (unit && *unit) d["unit_of_meas"] = unit;
+    if (dcla && *dcla) d["dev_cla"]      = dcla;
+    if (category)      d["ent_cat"]      = category;
+    JsonObject dev = d["dev"].to<JsonObject>();
+    dev["ids"].to<JsonArray>().add("orcon15rf_" + peerKey(p));
+    dev["name"] = String("Orcon ") + peerKind(p);
+    dev["mf"]   = "Orcon";
+    dev["mdl"]  = peerKind(p);
+    dev["via_device"] = "orcon15rf";
+    pubCfg("sensor", oid.c_str(), d);
+}
+
+static void announcePeer(const peers::Peer& p, uint8_t readings) {
+    if (readings & PEER_CO2)    pubPeerSensor(p, "co2",    "CO2",                "ppm", "carbon_dioxide");
+    if (readings & PEER_RH)     pubPeerSensor(p, "rh",     "Humidity",           "%",   "humidity");
+    if (readings & PEER_DEMAND) pubPeerSensor(p, "demand", "Ventilation demand", "%",   "");
+    if (readings & PEER_REQUESTED) pubPeerSensor(p, "requested", "Requested speed", "%", "");
+    if (readings & PEER_MODE)   pubPeerSensor(p, "mode",   "Requested mode",     "",    "");
+    if (readings & PEER_RSSI)   pubPeerSensor(p, "rssi",   "RF signal",          "dBm", "signal_strength", DIAGNOSTIC);
+}
+
+static void publishPeerState(const peers::Peer& p) {
+    JsonDocument d;
+    if (p.co2 >= 0)      d["co2"]    = p.co2;
+    if (p.humidity >= 0) d["rh"]     = p.humidity;
+    if (p.demand >= 0)   d["demand"] = p.demand / 2.0;
+    if (p.requested >= 0) d["requested"] = p.requested / 2.0;
+    if (p.mode >= 0)     d["mode"]   = orcon::modeName((orcon::Mode)p.mode);
+    d["rssi"] = p.rssi;
+    char buf[160]; size_t n = serializeJson(d, buf, sizeof(buf));
+    mqtt.publish(mqttTopic(("peers/" + peerKey(p)).c_str()).c_str(), (const uint8_t*)buf, n, true);
+}
+
+// Sends a peer's discovery once per reading kind and its state whenever it was heard again.
+static void publishPeers() {
+    for (size_t i = 0; i < peers::count(); i++) {
+        const peers::Peer& p = peers::at(i);
+        PeerMqtt& m = g_peerMqtt[i];
+        if (m.id != p.id.raw()) { m = PeerMqtt(); m.id = p.id.raw(); }
+        if (!p.heardMs || p.count == m.count) continue;
+        uint8_t fresh = peerReadings(p) & ~m.announced;
+        if (fresh) { announcePeer(p, fresh); m.announced |= fresh; }
+        publishPeerState(p);
+        m.count = p.count;
+    }
+}
+
+static void republishPeersOnConnect() {
+    for (PeerMqtt& m : g_peerMqtt) m = PeerMqtt();
 }
 #endif
 
@@ -570,7 +668,7 @@ static void mqttReconnect() {
     bool ok = g_mqttUser.length()
         ? mqtt.connect(cid.c_str(), g_mqttUser.c_str(), g_mqttPass.c_str())
         : mqtt.connect(cid.c_str());
-    if (ok) { mqtt.subscribe(mqttTopic("cmd").c_str()); mqtt.subscribe("domoticz/out"); publishDiscovery(); g_dirty = true; backoff = 5000; }
+    if (ok) { mqtt.subscribe(mqttTopic("cmd").c_str()); mqtt.subscribe("domoticz/out"); publishDiscovery(); republishPeersOnConnect(); g_dirty = true; backoff = 5000; }
     else    { backoff = backoff < 300000 ? backoff * 2 : 300000; }
 #endif
 }
@@ -754,6 +852,7 @@ void loop() {
 #if MQTT_ENABLED
     mqttReconnect();
     mqtt.loop();
+    if (mqtt.connected()) publishPeers();
 #endif
     if (g_dirty || millis() - g_lastPub > 5000) publishState();
 }

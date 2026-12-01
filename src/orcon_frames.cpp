@@ -76,13 +76,13 @@ ramses::Frame make22F3(const Ids& id, uint16_t minutes) {
 }
 
 // 31E0 vent demand:
-//   I --- us 32:fan --:------ 31E0 008 00 00 00 00 01 00 <pct> 00
+//   I --- us 32:fan --:------ 31E0 008 00 00 00 00 01 00 <pct*2> 00
 ramses::Frame make31E0(const Ids& id, uint8_t percent) {
     if (percent > 100) percent = 100;
     ramses::Frame f = toFan(id, ramses::MsgType::I, 0x31E0);
     f.len = 8;
     f.payload[0]=0x00; f.payload[1]=0x00; f.payload[2]=0x00; f.payload[3]=0x00;
-    f.payload[4]=0x01; f.payload[5]=0x00; f.payload[6]=percent; f.payload[7]=0x00;
+    f.payload[4]=0x01; f.payload[5]=0x00; f.payload[6]=percent * 2; f.payload[7]=0x00;
     return f;
 }
 

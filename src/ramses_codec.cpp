@@ -259,7 +259,11 @@ bool extractWireFrame(const uint8_t* s, size_t n, size_t* consumed, Frame& f) {
         // SYNC found at i; need a STOP marker to have a complete frame.
         size_t stop = 0; bool haveStop = false;
         for (size_t j = i + 5; j < n; j++) { if (s[j] == STOP_WIRE) { stop = j; haveStop = true; break; } }
-        if (!haveStop) { if (consumed) *consumed = i; return false; }   // wait for more bytes
+        if (!haveStop) {
+            if (n - i < MAX_WIRE) { if (consumed) *consumed = i; return false; }   // wait for more bytes
+            g_badFrames++;   // no STOP within a frame's length: a false SYNC, keep scanning
+            continue;
+        }
         uint8_t logical[MAX_LOGICAL];
         size_t ln = logicalFromWire(&s[i], stop - i + 1, logical, sizeof(logical));
         if (ln && parseLogical(logical, ln, f)) { if (consumed) *consumed = stop + 1; return true; }

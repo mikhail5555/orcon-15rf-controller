@@ -312,7 +312,7 @@ function loadPeers(){fetch('/api/peers').then(r=>r.json()).then(j=>{
  const rows=j.peers.slice().sort((a,b)=>(a.age<0)-(b.age<0)||a.age-b.age).map(p=>{
   const tr=document.createElement('tr');
   const cell=(t,title)=>{const td=document.createElement('td');td.textContent=t;if(title)td.title=title;tr.appendChild(td);};
-  const rd=[p.co2!=null&&'CO₂ '+p.co2+' ppm',p.dem!=null&&'demand '+p.dem+'%',
+  const rd=[p.co2!=null&&'CO₂ '+p.co2+' ppm',p.dem!=null&&'demand '+p.dem+'%',p.req!=null&&'requested '+p.req+'%',
    p.mode&&'mode '+p.mode,p.rh!=null&&'RH '+p.rh+'%'].filter(Boolean);
   cell(fmtId(p.id,lastState.mask_ids));cell(devType(p.id));cell(rd.join(' · ')||'–');
   cell(p.s?meaning(p.s,lastState.us_id).replace(/^[^:]*: /,''):'–',p.s+(p.n?' ('+p.n+' frames)':''));
@@ -410,7 +410,7 @@ scan();
 // Frame decoder shared by the dashboard and the RF log (served as /ramses.js).
 static const char RAMSES_JS[] PROGMEM = R"JS(// Human-readable meaning of a logged frame, e.g. "remote → fan: mode medium".
 const DEV={'01':'controller','04':'radiator valve','13':'relay','18':'gateway','29':'remote',
- '32':'fan','34':'thermostat','37':'15RF controller','63':'broadcast'};
+ '32':'fan','34':'thermostat','37':'CO2 sensor','63':'broadcast'};
 const MODE=['away','low','medium','high','auto','auto2','boost','disable'];
 // 31DA layout as in ramses_rf; 0xEF / 0x7FFF mean "not available".
 const FAN_INFO=i=>i===0?'off':i<=10?'speed '+i:i<=20?'speed '+(i-10)+' (override)':
@@ -697,7 +697,7 @@ const DEC={
  '31D9':{n:'fan mode',use:[2],f:b=>[
    ['Mode','2',MODES[b[2]]||('?'+b[2])]]},
  '31E0':{n:'vent demand',use:[6],f:b=>[
-   ['Demand','6',(b[6]||0)+'%']]}
+   ['Demand','6',(b[6]||0)/2+'%']]}
 };
 function ruler(b,use){let idx='<tr>',hex='<tr>';const U={};(use||[]).forEach(i=>U[i]=1);
  b.forEach((v,i)=>{idx+='<td class="idx">'+i+'</td>';hex+='<td class="'+(U[i]?'use':'')+' mono">'+v.toString(16).padStart(2,'0').toUpperCase()+'</td>';});

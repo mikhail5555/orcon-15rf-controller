@@ -19,7 +19,8 @@ struct Peer {
     char     last[48 + 2 * ramses::MAX_PAYLOAD] = "";
     // Latest reading of each kind this device reported; -1 = never.
     int32_t  co2      = -1;   // ppm (1298)
-    int16_t  demand   = -1;   // 31E0 first element, 0..200 = 0..100 %
+    int16_t  demand   = -1;   // 31E0 element 0 (varies with CO2), 0..200 = 0..100 %
+    int16_t  requested = -1;  // 31E0 element 1 (seen only as 15/50/85 %), 0..200 = 0..100 %
     int8_t   mode     = -1;   // 22F1 mode index (see orcon::Mode)
     int8_t   humidity = -1;   // % (12A0)
 };

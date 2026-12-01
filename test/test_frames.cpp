@@ -56,11 +56,11 @@ static void test_sensor() {
     printf("\n== 31E0 demand / 1298 CO2 ==\n");
     Ids id = testIds();
     Frame d = make31E0(id, 100);
-    CHECK(d.cmd==0x31E0 && d.len==8 && d.payload[4]==0x01 && d.payload[6]==100 && addr2(d),
-          "31E0 100% -> 00 00 00 00 01 00 64 00 (to fan)");
-    Frame dg; CHECK(roundtrips(d,dg) && dg.payload[6]==100, "31E0 round-trips");
+    CHECK(d.cmd==0x31E0 && d.len==8 && d.payload[4]==0x01 && d.payload[6]==200 && addr2(d),
+          "31E0 100% -> 00 00 00 00 01 00 C8 00 (to fan)");
+    Frame dg; CHECK(roundtrips(d,dg) && dg.payload[6]==200, "31E0 round-trips");
     Frame d30 = make31E0(id, 30);
-    CHECK(d30.payload[6]==0x1E, "31E0 30% -> demand byte 0x1E");
+    CHECK(d30.payload[6]==0x3C, "31E0 30% -> demand byte 0x3C");
 
     Frame c = make1298(id, 639);
     CHECK(c.cmd==0x1298 && c.len==3 && c.payload[1]==0x02 && c.payload[2]==0x7F && addr02(c),

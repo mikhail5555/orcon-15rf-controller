@@ -325,7 +325,7 @@ bool onFrame(const ramses::Frame& f) {
             if (f.len >= 21) g_state.supplyPct   = (p[20] <= 200) ? p[20] / 2 : g_state.supplyPct;
             if (f.len >= 19) { Mode m = modeFromFanInfo(p[18]); if (m != Mode::Unknown) g_state.mode = m; }
             changed = true; break;
-        case 0x31E0: if (f.len >= 7) { g_state.demand = p[6] > 100 ? 100 : p[6]; changed = true; } break;
+        case 0x31E0: if (f.len >= 7 && p[6] <= 200) { g_state.demand = p[6] / 2; changed = true; } break;
         case 0x12A0:
             if (f.len >= 2) g_state.humidity   = p[1];
             if (f.len >= 4) setTemp(g_state.tempIndoor, &p[2]);
