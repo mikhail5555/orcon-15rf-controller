@@ -201,17 +201,30 @@ static void drawControl() {
     for (int i = 0; i < 6; i++) drawBtn(modeBtns[i], strcmp(modeBtns[i].arg, selMode) == 0);
     for (int i = 0; i < 3; i++) drawBtn(bypBtns[i], false);
 }
+static void formatTemp(char* b, size_t n, const char* fmt, float t) {
+    if (isnan(t)) snprintf(b, n, "--");
+    else          snprintf(b, n, fmt, t);
+}
+static void formatReading(char* b, size_t n, const char* fmt, const orcon::State& s,
+                          orcon::Reading r, unsigned v) {
+    if (s.has(r)) snprintf(b, n, fmt, v);
+    else          snprintf(b, n, "--");
+}
+static const char* bypassText(const orcon::State& s, const char* open, const char* closed) {
+    if (!s.has(orcon::Reading::Bypass)) return "--";
+    return s.bypassOpen ? open : closed;
+}
 static void refreshControl() {
     const orcon::State &s = orcon::state();
     char b[20];
     refreshMode();
-    snprintf(b, sizeof(b), "%.1fC", s.tempIndoor);  metric(14, 88,  "Indoor",  b, C_FG);
-    snprintf(b, sizeof(b), "%.1fC", s.tempOutdoor); metric(14, 120, "Outdoor", b, C_FG);
-    snprintf(b, sizeof(b), "%u%%",  s.supplyPct);   metric(14, 152, "Supply",  b, C_ACC);
-    snprintf(b, sizeof(b), "%u%%",  s.exhaustPct);  metric(14, 184, "Exhaust", b, C_EXH);
-    snprintf(b, sizeof(b), "%u",    s.co2);         metric(248, 88,  "CO2", b, C_FG);
-    snprintf(b, sizeof(b), "%u%%",  s.humidity);    metric(248, 120, "RH",  b, C_FG);
-    metric(248, 152, "Bypass", s.bypassOpen ? "open" : "closed", s.bypassOpen ? C_OK : C_MUT);
+    formatTemp(b, sizeof(b), "%.1fC", s.tempIndoor);  metric(14, 88,  "Indoor",  b, C_FG);
+    formatTemp(b, sizeof(b), "%.1fC", s.tempOutdoor); metric(14, 120, "Outdoor", b, C_FG);
+    formatReading(b, sizeof(b), "%u%%", s, orcon::Reading::Supply,   s.supplyPct);  metric(14, 152, "Supply",  b, C_ACC);
+    formatReading(b, sizeof(b), "%u%%", s, orcon::Reading::Exhaust,  s.exhaustPct); metric(14, 184, "Exhaust", b, C_EXH);
+    formatReading(b, sizeof(b), "%u",   s, orcon::Reading::Co2,      s.co2);        metric(248, 88,  "CO2", b, C_FG);
+    formatReading(b, sizeof(b), "%u%%", s, orcon::Reading::Humidity, s.humidity);   metric(248, 120, "RH",  b, C_FG);
+    metric(248, 152, "Bypass", bypassText(s, "open", "closed"), s.bypassOpen ? C_OK : C_MUT);
     snprintf(b, sizeof(b), "%ddBm", (int)radio::lastRssi()); metric(248, 184, "RF", b, C_MUT);
     const char *m = orcon::modeName(s.mode);
     if (strcmp(m, lastConfirmed) != 0) {       // fan's confirmed mode actually changed
@@ -306,18 +319,18 @@ static void refreshHouse() {
     const orcon::State &s = orcon::state(); char b[16];
     refreshMode();
     gfx->fillRect(6, 178, 76, 26, C_BG);
-    snprintf(b, sizeof(b), "Out %.0fC", s.tempOutdoor); tL(8, 198, b, &FreeSans12pt7b, C_MUT);
+    formatTemp(b, sizeof(b), "Out %.0fC", s.tempOutdoor); tL(8, 198, b, &FreeSans12pt7b, C_MUT);
     gfx->fillRect(82, 246, 216, 40, C_CARD);
-    snprintf(b, sizeof(b), "%.1fC", s.tempIndoor);  tC(190, 272, b, &FreeSansBold18pt7b, C_FG);
+    formatTemp(b, sizeof(b), "%.1fC", s.tempIndoor);  tC(190, 272, b, &FreeSansBold18pt7b, C_FG);
     gfx->fillRect(82, 292, 216, 60, C_CARD);
-    snprintf(b, sizeof(b), "%u ppm", s.co2);        tC(190, 312, b, &FreeSans12pt7b, C_MUT);
-    snprintf(b, sizeof(b), "RH %u%%", s.humidity);  tC(190, 344, b, &FreeSans12pt7b, C_MUT);
+    formatReading(b, sizeof(b), "%u ppm", s, orcon::Reading::Co2, s.co2);           tC(190, 312, b, &FreeSans12pt7b, C_MUT);
+    formatReading(b, sizeof(b), "RH %u%%", s, orcon::Reading::Humidity, s.humidity); tC(190, 344, b, &FreeSans12pt7b, C_MUT);
     gfx->fillRect(312, 256, 160, 30, C_BG);
-    snprintf(b, sizeof(b), "%u%%", s.supplyPct);    tL(316, 280, b, &FreeSansBold18pt7b, C_ACC);
+    formatReading(b, sizeof(b), "%u%%", s, orcon::Reading::Supply, s.supplyPct);   tL(316, 280, b, &FreeSansBold18pt7b, C_ACC);
     gfx->fillRect(312, 342, 160, 30, C_BG);
-    snprintf(b, sizeof(b), "%u%%", s.exhaustPct);   tL(316, 366, b, &FreeSansBold18pt7b, C_EXH);
+    formatReading(b, sizeof(b), "%u%%", s, orcon::Reading::Exhaust, s.exhaustPct); tL(316, 366, b, &FreeSansBold18pt7b, C_EXH);
     gfx->fillRect(312, 182, 160, 24, C_BG);
-    tL(316, 200, s.bypassOpen ? "Bypass open" : "Bypass closed",
+    tL(316, 200, bypassText(s, "Bypass open", "Bypass closed"),
        &FreeSans12pt7b, s.bypassOpen ? C_OK : C_MUT);
 }
 

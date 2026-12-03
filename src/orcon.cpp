@@ -3,6 +3,7 @@
 #include "ramses_radio.h"
 #include "orcon_log.h"
 #include "peers.h"
+#include "rolling_mean.h"
 #include "config.h"
 #include <Arduino.h>
 #include <string.h>
@@ -152,9 +153,14 @@ void sendRaw(uint8_t type, uint16_t code, const uint8_t* pl, uint8_t len) {
 
 bool sendDemand(uint8_t percent) {
     g_state.demand = percent > 100 ? 100 : percent;
+    g_state.markReported(Reading::Demand);
     return tx(make31E0(g_ids, percent));
 }
-bool sendCo2(uint16_t ppm)  { g_state.co2 = ppm; return tx(make1298(g_ids, ppm)); }
+bool sendCo2(uint16_t ppm)  {
+    g_state.co2 = ppm;
+    g_state.markReported(Reading::Co2);
+    return tx(make1298(g_ids, ppm));
+}
 bool sendDeviceInfo()       { return tx(make10E0(g_ids)); }
 bool requestStatus()        { g_state.lastCmdMs = millis(); return tx(makeRequest(g_ids, 0x31DA)); }
 bool requestFilter()        { return tx(makeRequest(g_ids, 0x10D0)); }   // ask the fan for filter status
@@ -237,9 +243,26 @@ static Mode modeFromFanInfo(uint8_t info) {
     }
 }
 
-static void setTemp(float& dst, const uint8_t* p) {
-    int16_t v = (int16_t)((p[0] << 8) | p[1]);
-    if (v != (int16_t)0x7FFF && v != (int16_t)0x8000) dst = v / 100.0f;
+// Besides the 7FFF/8000 "no sensor" markers the unit occasionally reports values
+// like -322 °C (sensor fault codes); anything outside a physical range is dropped.
+static const float TEMP_MIN_C = -50.0f;
+static const float TEMP_MAX_C = 100.0f;
+
+static bool readTemp(const uint8_t* p, float& out) {
+    float t = (int16_t)((p[0] << 8) | p[1]) / 100.0f;
+    if (t < TEMP_MIN_C || t > TEMP_MAX_C) return false;
+    out = t;
+    return true;
+}
+
+// The unit's temperature sensors jitter by ±0.3 °C between reports; ~5 min of
+// status frames smooths that without hiding real trends.
+static const size_t TEMP_SMOOTHING_SAMPLES = 5;
+static RollingMean<TEMP_SMOOTHING_SAMPLES> g_indoorTemp, g_outdoorTemp, g_exhaustTemp, g_supplyTemp;
+
+static void setSmoothedTemp(float& dst, RollingMean<TEMP_SMOOTHING_SAMPLES>& mean, const uint8_t* p) {
+    float t;
+    if (readTemp(p, t)) dst = roundf(mean.add(t) * 10.0f) / 10.0f;
 }
 
 static bool isOurFan(const ramses::DeviceId& d) {
@@ -314,24 +337,27 @@ bool onFrame(const ramses::Frame& f) {
             //  [17] bypass pos (00=closed)  [19] exhaust fan  [20] supply fan
             toHex(f.payload, f.len, g_state.raw31DA, sizeof(g_state.raw31DA));
             g_state.raw31DAms = millis();
-            if (f.len >= 5)  { uint16_t c = (uint16_t)((p[3] << 8) | p[4]); if (c != 0x7FFF) g_state.co2 = c; }
-            if (f.len >= 6)  { if (p[5] <= 100) g_state.humidity = p[5]; }
-            if (f.len >= 9)  setTemp(g_state.tempExhaust, &p[7]);
-            if (f.len >= 11) setTemp(g_state.tempSupply,  &p[9]);
-            if (f.len >= 13) setTemp(g_state.tempIndoor,  &p[11]);
-            if (f.len >= 15) setTemp(g_state.tempOutdoor, &p[13]);
-            if (f.len >= 18 && p[17] != 0xEF && p[17] != 0xFF) g_state.bypassOpen = p[17] != 0x00;
-            if (f.len >= 20) g_state.exhaustPct  = (p[19] <= 200) ? p[19] / 2 : g_state.exhaustPct;
-            if (f.len >= 21) g_state.supplyPct   = (p[20] <= 200) ? p[20] / 2 : g_state.supplyPct;
+            if (f.len >= 5)  { uint16_t c = (uint16_t)((p[3] << 8) | p[4]); if (c != 0x7FFF) { g_state.co2 = c; g_state.markReported(Reading::Co2); } }
+            if (f.len >= 6)  { if (p[5] <= 100) { g_state.humidity = p[5]; g_state.markReported(Reading::Humidity); } }
+            if (f.len >= 9)  setSmoothedTemp(g_state.tempExhaust, g_exhaustTemp, &p[7]);
+            if (f.len >= 11) setSmoothedTemp(g_state.tempSupply,  g_supplyTemp,  &p[9]);
+            if (f.len >= 13) setSmoothedTemp(g_state.tempIndoor,  g_indoorTemp,  &p[11]);
+            if (f.len >= 15) setSmoothedTemp(g_state.tempOutdoor, g_outdoorTemp, &p[13]);
+            if (f.len >= 18 && p[17] != 0xEF && p[17] != 0xFF) {
+                g_state.bypassOpen = p[17] != 0x00;
+                g_state.markReported(Reading::Bypass);
+            }
+            if (f.len >= 20 && p[19] <= 200) { g_state.exhaustPct = p[19] / 2; g_state.markReported(Reading::Exhaust); }
+            if (f.len >= 21 && p[20] <= 200) { g_state.supplyPct  = p[20] / 2; g_state.markReported(Reading::Supply); }
             if (f.len >= 19) { Mode m = modeFromFanInfo(p[18]); if (m != Mode::Unknown) g_state.mode = m; }
             changed = true; break;
-        case 0x31E0: if (f.len >= 7 && p[6] <= 200) { g_state.demand = p[6] / 2; changed = true; } break;
+        case 0x31E0: if (f.len >= 7 && p[6] <= 200) { g_state.demand = p[6] / 2; g_state.markReported(Reading::Demand); changed = true; } break;
         case 0x12A0:
-            if (f.len >= 2) g_state.humidity   = p[1];
-            if (f.len >= 4) setTemp(g_state.tempIndoor, &p[2]);
+            if (f.len >= 2) { g_state.humidity = p[1]; g_state.markReported(Reading::Humidity); }
+            if (f.len >= 4 && fromFan) setSmoothedTemp(g_state.tempIndoor, g_indoorTemp, &p[2]);
             changed = true; break;
-        case 0x1298: if (f.len >= 3) { g_state.co2 = (uint16_t)((p[1] << 8) | p[2]); changed = true; } break;
-        case 0x10D0: if (f.len >= 2) { g_state.filterRemaining = p[1]; changed = true; } break;
+        case 0x1298: if (f.len >= 3) { g_state.co2 = (uint16_t)((p[1] << 8) | p[2]); g_state.markReported(Reading::Co2); changed = true; } break;
+        case 0x10D0: if (f.len >= 2 && p[1] != 0xFF) { g_state.filterRemaining = p[1]; g_state.markReported(Reading::Filter); changed = true; } break;
         case 0x22F1: if (f.len >= 2 && p[1] <= 7) { g_state.mode = (Mode)p[1]; changed = true; } break;
         default: break;
     }

@@ -1,25 +1,35 @@
 // orcon.h — stateful Orcon 15RF emulation.
 #pragma once
 #include <stdint.h>
+#include <math.h>
 #include "ramses_codec.h"
 #include "orcon_frames.h"
 
 namespace orcon {
 
+// Readings that stay "unknown" (JSON null) until first received; temperatures use NAN.
+enum class Reading : uint16_t {
+    Supply = 1 << 0, Exhaust = 1 << 1, Humidity = 1 << 2, Co2 = 1 << 3,
+    Demand = 1 << 4, Bypass = 1 << 5, Filter = 1 << 6, Fault = 1 << 7,
+};
+
 struct State {
     Mode     mode           = Mode::Unknown; // FAN-reported (31D9) only
     uint8_t  supplyPct      = 0;
     uint8_t  exhaustPct     = 0;
-    float    tempSupply     = 0;
-    float    tempExhaust    = 0;
-    float    tempOutdoor    = 0;
-    float    tempIndoor     = 0;
+    float    tempSupply     = NAN;
+    float    tempExhaust    = NAN;
+    float    tempOutdoor    = NAN;
+    float    tempIndoor     = NAN;
     uint8_t  humidity       = 0;
     uint16_t co2            = 0;
     uint8_t  demand         = 0;
     bool     bypassOpen     = false;
-    uint8_t  filterRemaining= 0xFF;
+    uint8_t  filterRemaining= 0;
     bool     fault          = false;
+    uint16_t reported       = 0;             // Reading bits received so far
+    bool has(Reading r) const { return reported & (uint16_t)r; }
+    void markReported(Reading r) { reported |= (uint16_t)r; }
     bool     fanKnown       = false;
     uint32_t lastRxMs       = 0;
     uint32_t lastFanMs      = 0;

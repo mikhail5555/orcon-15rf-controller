@@ -189,6 +189,7 @@ table.peers{width:100%;border-collapse:collapse;font-size:13px}
 <div class="row"><b>CC1101</b><span id="cc">–</span></div><button style="width:100%;margin-top:8px" data-selftest>Start TX self-test (Away&#8644;High, 2 min)</button>
 <button style="width:100%;margin-top:8px" data-connect>Connect / RF-check (send RQ 0001)</button>
 <button style="width:100%;margin-top:8px" data-status>Read live status (RQ 31DA)</button>
+<button style="width:100%;margin-top:8px" data-reboot>Reboot board</button>
 <label style="display:flex;align-items:center;gap:8px;color:var(--mut);font-size:13px;margin-top:10px"><input type="checkbox" id="pl"> Auto-learn fan from any broadcast (advanced — normally use Pair)</label>
 <label style="display:flex;align-items:center;gap:8px;color:var(--mut);font-size:13px;margin-top:10px"><input type="checkbox" id="maskids"> Mask device IDs in the UI (privacy / safe screenshots)</label>
 <label style="display:flex;align-items:center;gap:8px;color:var(--mut);font-size:13px;margin-top:10px"><input type="checkbox" id="showfilter"> Show filter status row</label>
@@ -245,6 +246,7 @@ $('#idSave').onclick=()=>{
 if($('#riSave'))$('#riSave').onclick=()=>{var a=[];for(var i=0;i<7;i++){var el=$('#ri'+i);a.push(el&&el.value?+el.value:0);}send({roomidx:a}).then(()=>{if($('#riMsg'))$('#riMsg').textContent='Saved.';setTimeout(refresh,400);});};
 document.querySelector('[data-selftest]').onclick=()=>send({selftest:1});
 document.querySelector('[data-connect]').onclick=()=>send({connect:1});
+document.querySelector('[data-reboot]').onclick=()=>{if(confirm('Reboot the board? It is back in ~10 s.'))send({reboot:1}).then(()=>setTimeout(()=>location.reload(),10000));};
 document.querySelector('[data-raw]').onclick=()=>send({raw_type:$('#rty').value,raw_code:$('#rco').value.trim(),raw_pl:$('#rpl').value.replace(/\s+/g,'')});
 function num(x){return (x===null||x===undefined)?'–':x}
 function refresh(){fetch('/api/state').then(r=>r.json()).then(s=>{
@@ -259,13 +261,13 @@ function refresh(){fetch('/api/state').then(r=>r.json()).then(s=>{
  if($('#hvOut')){var f=x=>(x==null||x==='')?'–':(Math.round(x*10)/10),
    dur=p=>{p=Math.max(0,Math.min(100,p||0));return p<3?'6s':(2.6-p*0.02).toFixed(2)+'s';};
    $('#hvOut').innerHTML=f(s.t_outdoor)+'° <small>outside</small>';
-   $('#hvStat').textContent=(s.mode||'–').toUpperCase()+' · bypass '+(s.bypass?'open':'closed');
+   $('#hvStat').textContent=(s.mode||'–').toUpperCase()+' · bypass '+(s.bypass==null?'–':s.bypass?'open':'closed');
    if($('#fl_sup'))$('#fl_sup').style.animationDuration=dur(s.supply);
    if($('#fl_exh'))$('#fl_exh').style.animationDuration=dur(s.exhaust);
    if($('#fl_thru'))$('#fl_thru').style.opacity=s.bypass?'.15':'1';
    if($('#fl_byp'))$('#fl_byp').style.opacity=s.bypass?'1':'.15';
    var rm=s.rooms||{};['attic','bed1','bath','bed2','kitchen','living','office'].forEach(function(k){var el=document.getElementById('rm_'+k);if(!el)return;if(rm[k]!=null){el.style.display='';el.querySelector('.v').textContent=f(rm[k])+'°';}else{el.style.display='none';}});}
- $('#byp').textContent=s.bypass?'open':'closed';if($('#byp2'))$('#byp2').textContent=s.bypass?'open':'closed';
+ {var bt=s.bypass==null?'–':s.bypass?'open':'closed';$('#byp').textContent=bt;if($('#byp2'))$('#byp2').textContent=bt;}
   if($('#ar'))$('#ar').checked=!!s.autorestore;
   if($('#svd')&&s.saved){const nm=['Low sup','Low exh','Med sup','Med exh','High sup','High exh','Boost'];
     let t=s.saved.map((v,i)=>v>=0?nm[i]+' '+v+'%':null).filter(Boolean);
@@ -606,10 +608,10 @@ document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>send({mode:b.data
 document.querySelectorAll('[data-b]').forEach(b=>b.onclick=()=>send({bypass:b.dataset.b}).then(()=>setTimeout(refresh,400)));
 function refresh(){fetch('/api/state').then(r=>r.json()).then(s=>{
   $('#dot').className='dot'+(s.online?' on':'');
-  $('#mode').textContent=s.mode;
+  $('#mode').textContent=s.mode||'–';
   $('#ti').textContent=s.t_indoor||'–';$('#to').textContent=s.t_outdoor||'–';
-  $('#sup').textContent=s.supply;$('#exh').textContent=s.exhaust;
-  $('#byp').textContent=s.bypass?'open':'closed';
+  $('#sup').textContent=s.supply??'–';$('#exh').textContent=s.exhaust??'–';
+  $('#byp').textContent=s.bypass==null?'–':s.bypass?'open':'closed';
   $('#co2').textContent=s.co2?s.co2+'ppm':'–';
   document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('sel',b.dataset.m===s.mode));
 });}
@@ -771,8 +773,8 @@ $('go').onclick=()=>{
  const fd=new FormData(); fd.append('update',file);
  const x=new XMLHttpRequest(); x.open('POST','/update');
  x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded/e.total*100);$('bar').style.width=p+'%';$('msg').textContent='Uploading '+p+'%';}};
- x.onload=()=>{let ok=false;try{ok=JSON.parse(x.responseText).ok==1;}catch(e){}
-   $('msg').textContent=ok?'Flashed — rebooting, this page reloads in a few seconds…':'Update failed (bad file or out of space).';
+ x.onload=()=>{let ok=false,err='';try{const r=JSON.parse(x.responseText);ok=r.ok==1;err=r.err||'';}catch(e){}
+   $('msg').textContent=ok?'Flashed — rebooting, this page reloads in a few seconds…':'Update failed: '+(err||'HTTP '+x.status);
    $('bar').style.background=ok?'var(--ok)':'var(--warn)';
    if(ok)setTimeout(()=>location.href='/',9000);};
  x.onerror=()=>{$('msg').textContent='Upload error — connection dropped.';};
@@ -898,7 +900,7 @@ const ROOMS=['attic','bed1','bath','bed2','kitchen','living','office'];
 function up(){fetch('/api/state').then(r=>r.json()).then(s=>{
  curByp=s.bypass?1:0;
  $('#w_mode').textContent=(s.mode||'–').toUpperCase();
- $('#w_byp').innerHTML='bypass <b>'+(s.bypass?'open':'closed')+'</b>';
+ $('#w_byp').innerHTML='bypass <b>'+(s.bypass==null?'–':s.bypass?'open':'closed')+'</b>';
  $('#w_rh').innerHTML='Moist <b>'+num(s.humidity)+'%</b>';
  $('#w_co2').innerHTML='CO₂ <b>'+num(s.co2)+'</b> <small>ppm</small>';
  $('#w_flt').innerHTML='filter <b>'+(s.filter===255?'–':num(s.filter))+'%</b>';

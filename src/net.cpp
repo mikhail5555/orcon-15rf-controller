@@ -160,22 +160,33 @@ static void idStr(const ramses::DeviceId& d, char* out, size_t cap) {
 // ---------------------------------------------------------------------------
 // State -> JSON
 // ---------------------------------------------------------------------------
+// Unreceived readings are left out of the JSON entirely: the HA templates render
+// nothing for a missing key, and HA ignores empty output, keeping its last value.
+template <typename T>
+static void putReading(JsonDocument& d, const char* key, const orcon::State& s, orcon::Reading r, T value) {
+    if (s.has(r)) d[key] = value;
+}
+static void putTemp(JsonDocument& d, const char* key, float value) {
+    if (!isnan(value)) d[key] = value;
+}
+
 static void buildStateJson(char* out, size_t cap) {
+    using orcon::Reading;
     const orcon::State& s = orcon::state();
     JsonDocument d;
-    d["mode"]      = orcon::modeName(s.mode);
-    d["supply"]    = s.supplyPct;
-    d["exhaust"]   = s.exhaustPct;
-    d["t_indoor"]  = s.tempIndoor;
-    d["t_outdoor"] = s.tempOutdoor;
-    d["t_supply"]  = s.tempSupply;
-    d["t_exhaust"] = s.tempExhaust;
-    d["humidity"]  = s.humidity;
-    d["co2"]       = s.co2;
-    d["demand"]    = s.demand;
-    d["bypass"]    = s.bypassOpen;
-    d["filter"]    = s.filterRemaining;
-    d["fault"]     = s.fault;
+    if (s.mode != orcon::Mode::Unknown) d["mode"] = orcon::modeName(s.mode);
+    putReading(d, "supply",   s, Reading::Supply,   s.supplyPct);
+    putReading(d, "exhaust",  s, Reading::Exhaust,  s.exhaustPct);
+    putTemp(d, "t_indoor",  s.tempIndoor);
+    putTemp(d, "t_outdoor", s.tempOutdoor);
+    putTemp(d, "t_supply",  s.tempSupply);
+    putTemp(d, "t_exhaust", s.tempExhaust);
+    putReading(d, "humidity", s, Reading::Humidity, s.humidity);
+    putReading(d, "co2",      s, Reading::Co2,      s.co2);
+    putReading(d, "demand",   s, Reading::Demand,   s.demand);
+    putReading(d, "bypass",   s, Reading::Bypass,   s.bypassOpen);
+    putReading(d, "filter",   s, Reading::Filter,   s.filterRemaining);
+    putReading(d, "fault",    s, Reading::Fault,    s.fault);
     d["fan_known"] = s.fanKnown;
     const char* ps = "idle";
     switch (orcon::pairState()) {
@@ -194,9 +205,12 @@ static void buildStateJson(char* out, size_t cap) {
     idStr(orcon::ids().fan, fid, sizeof(fid));
     d["us_id"]     = uid;
     d["fan_id"]    = fid;
-    d["rssi"]      = (int)radio::lastRssi();
+    if (s.rxCount) d["rssi"] = (int)radio::lastRssi();
     d["rx_backlog_max"] = radio::rxMaxBacklog();
     d["rx_overflows"]   = radio::rxOverflows();
+    d["heap_free"]      = ESP.getFreeHeap();
+    d["heap_min"]       = ESP.getMinFreeHeap();
+    d["uptime_s"]       = millis() / 1000;
     d["rx_bad_frames"]  = ramses::badFrameCount();
     d["radio"]     = radio::name();
     d["online"]    = (millis() - s.lastRxMs) < 600000UL && s.lastRxMs != 0;
@@ -289,6 +303,7 @@ static void applyCommand(JsonDocument& d) {
     if (!d["reapply"].isNull())      orcon::reapplySaved();
     if (!d["forget"].isNull())     { for (int i = 0; i < 7; i++) orcon::setFanSaved(i, -1); orcon::setBypassSaved(-1); saveKeeper(); }
     if (!d["forget_peers"].isNull()) forgetPeers();
+    if (!d["reboot"].isNull()) g_rebootAt = millis() + 1000;
     if (!d["rx_bw"].isNull()) radio::setRxTuning(d["rx_bw"] | RF_RXBW_KHZ, (d["rx_lna"] | 0) != 0);
     if (!d["raw_code"].isNull()) {
         const char* tn = d["raw_type"] | "I";
@@ -323,20 +338,38 @@ static void handleHouseImg() {
 }
 static void handleDebug()  { server.send_P(200, "text/html", DEBUG_HTML);  }
 static void handleUpdatePage() { server.send_P(200, "text/html", UPDATE_HTML); }
+// Update keeps its state across requests: an upload that dropped mid-way leaves it
+// "running", and the next begin() then silently appends to the stale image.
+static bool g_updateFinished = false;
+
 static void handleUpdateUpload() {
     HTTPUpload& up = server.upload();
-    if (up.status == UPLOAD_FILE_START) {
-        Update.begin(UPDATE_SIZE_UNKNOWN);
-    } else if (up.status == UPLOAD_FILE_WRITE) {
-        Update.write(up.buf, up.currentSize);
-    } else if (up.status == UPLOAD_FILE_END) {
-        Update.end(true);
+    switch (up.status) {
+        case UPLOAD_FILE_START:
+            g_updateFinished = false;
+            if (Update.isRunning()) Update.abort();
+            Update.begin(UPDATE_SIZE_UNKNOWN);
+            break;
+        case UPLOAD_FILE_WRITE:
+            if (Update.isRunning()) Update.write(up.buf, up.currentSize);
+            break;
+        case UPLOAD_FILE_END:
+            g_updateFinished = Update.end(true);
+            break;
+        case UPLOAD_FILE_ABORTED:
+            if (Update.isRunning()) Update.abort();
+            break;
     }
 }
 static void handleUpdateDone() {
-    bool ok = !Update.hasError();
+    bool ok = g_updateFinished;
+    g_updateFinished = false;
+    JsonDocument d;
+    d["ok"] = ok ? 1 : 0;
+    if (!ok) d["err"] = Update.hasError() ? Update.errorString() : "no complete firmware received";
+    String body; serializeJson(d, body);
     server.sendHeader("Connection", "close");
-    server.send(ok ? 200 : 500, "application/json", ok ? "{\"ok\":1}" : "{\"ok\":0}");
+    server.send(ok ? 200 : 500, "application/json", body);
     if (ok) g_rebootAt = millis() + 1500;   // reboot into the new firmware
 }
 
@@ -503,13 +536,18 @@ static void pubCfg(const char* comp, const char* oid, JsonDocument& d) {
 static const char* const DIAGNOSTIC = "diagnostic";
 static const char* const CONFIG     = "config";
 
+// Renders nothing when the key is absent, so HA keeps the entity's last value.
+static String valueTemplateIfPresent(const char* key) {
+    return String("{% if value_json.") + key + " is defined %}{{ value_json." + key + " }}{% endif %}";
+}
+
 static void pubSensor(const char* oid, const char* name, const char* key,
                       const char* unit, const char* dcla, const char* category = nullptr) {
     JsonDocument d;
     d["name"]    = name;
     d["uniq_id"] = String("orcon_") + oid;
     d["stat_t"]  = mqttTopic("state");
-    d["val_tpl"] = String("{{ value_json.") + key + " }}";
+    d["val_tpl"] = valueTemplateIfPresent(key);
     if (unit && *unit) d["unit_of_meas"] = unit;
     if (dcla && *dcla) d["dev_cla"]      = dcla;
     if (category)      d["ent_cat"]      = category;
@@ -557,13 +595,16 @@ static void publishDiscovery() {
     pubSensor("exhaust",   "Exhaust fan",         "exhaust",   "%",   "", DIAGNOSTIC);
     pubSensor("filter",    "Filter remaining",    "filter",    "%",   "", DIAGNOSTIC);
     pubSensor("rssi",      "RF signal",           "rssi",      "dBm", "signal_strength", DIAGNOSTIC);
-    pubBinary("bypass", "Bypass open", "{{ 'ON' if value_json.bypass else 'OFF' }}", "opening", DIAGNOSTIC);
-    pubBinary("fault",  "Fault",       "{{ 'ON' if value_json.fault  else 'OFF' }}", "problem", DIAGNOSTIC);
+    pubBinary("bypass", "Bypass open",
+              "{% if value_json.bypass is defined %}{{ 'ON' if value_json.bypass else 'OFF' }}{% endif %}", "opening", DIAGNOSTIC);
+    pubBinary("fault",  "Fault",
+              "{% if value_json.fault is defined %}{{ 'ON' if value_json.fault else 'OFF' }}{% endif %}", "problem", DIAGNOSTIC);
     static const char* MODES[] = {"away","auto","low","medium","high","boost"};
-    pubSelect("mode", "Mode", "{{ value_json.mode }}", "{\"mode\":\"{{ value }}\"}", MODES, 6);
+    pubSelect("mode", "Mode", "{% if value_json.mode is defined %}{{ value_json.mode }}{% endif %}",
+              "{\"mode\":\"{{ value }}\"}", MODES, 6);
     static const char* BYP[] = {"open","auto","close"};
     pubSelect("bypass_set", "Bypass control",
-              "{{ 'open' if value_json.bypass else 'close' }}",
+              "{% if value_json.bypass is defined %}{{ 'open' if value_json.bypass else 'close' }}{% endif %}",
               "{\"bypass\":\"{{ value }}\"}", BYP, 3, CONFIG);
 }
 
@@ -603,7 +644,7 @@ static void pubPeerSensor(const peers::Peer& p, const char* key, const char* nam
     d["name"]    = name;
     d["uniq_id"] = "orcon_" + oid;
     d["stat_t"]  = mqttTopic(("peers/" + peerKey(p)).c_str());
-    d["val_tpl"] = String("{{ value_json.") + key + " }}";
+    d["val_tpl"] = valueTemplateIfPresent(key);
     if (unit && *unit) d["unit_of_meas"] = unit;
     if (dcla && *dcla) d["dev_cla"]      = dcla;
     if (category)      d["ent_cat"]      = category;
@@ -698,7 +739,8 @@ static void oledDraw() {
     else
         snprintf(l2, sizeof(l2), "Mode: %s", orcon::modeName(s.mode));
     int fage = s.lastFanMs ? (int)((millis() - s.lastFanMs) / 1000) : -1;
-    snprintf(l3, sizeof(l3), "fan %ds  CO2 %u", fage, s.co2);
+    if (s.has(orcon::Reading::Co2)) snprintf(l3, sizeof(l3), "fan %ds  CO2 %u", fage, s.co2);
+    else                            snprintf(l3, sizeof(l3), "fan %ds  CO2 --", fage);
     if (g_apMode)
         snprintf(l4, sizeof(l4), "AP %s", g_ip);
     else if (WiFi.status() != WL_CONNECTED)
@@ -732,6 +774,7 @@ static void wifiConnect() {
     if (!g_apMode) {
         WiFi.setHostname("orcon15rf");
         WiFi.mode(WIFI_STA);
+        WiFi.setSleep(false);   // modem sleep stalls large HTTP uploads (firmware update over VPN)
         WiFi.setAutoReconnect(true);
         WiFi.begin(g_ssid.c_str(), g_pass.c_str());
         uint32_t t0 = millis();
