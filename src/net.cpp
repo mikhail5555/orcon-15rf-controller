@@ -389,7 +389,7 @@ static void handlePeers() {
         JsonObject o = a.add<JsonObject>();
         o["id"]  = id;
         o["age"] = p.heardMs ? (long)((now - p.heardMs) / 1000) : -1L;
-        o["r"]   = p.rssi;
+        if (p.heardMs) o["r"] = p.rssi;
         o["n"]   = p.count;
         o["s"]   = p.last;
         if (p.co2 >= 0)      o["co2"]  = p.co2;
