@@ -76,13 +76,6 @@ table.peers{width:100%;border-collapse:collapse;font-size:13px}
 <div class="jn e" style="left:67%;top:46%"></div>
 <div class="jn e" style="left:61%;top:78%"></div>
 <div class="hpin out" id="hvOut" style="left:8%;top:16%">&#8211;</div>
-<div class="hpin" id="rm_attic" style="left:58%;top:23%;display:none"><span class="v">&#8211;</span> <small>attic</small></div>
-<div class="hpin" id="rm_bed1" style="left:27%;top:45%;display:none"><span class="v">&#8211;</span> <small>bed</small></div>
-<div class="hpin" id="rm_bath" style="left:70%;top:41%;display:none"><span class="v">&#8211;</span> <small>bath</small></div>
-<div class="hpin" id="rm_bed2" style="left:44%;top:45%;display:none"><span class="v">&#8211;</span> <small>bed</small></div>
-<div class="hpin" id="rm_kitchen" style="left:47%;top:65%;display:none"><span class="v">&#8211;</span> <small>kitchen</small></div>
-<div class="hpin" id="rm_living" style="left:27%;top:74%;display:none"><span class="v">&#8211;</span> <small>living</small></div>
-<div class="hpin" id="rm_office" style="left:87%;top:67%;display:none"><span class="v">&#8211;</span> <small>office</small></div>
 </div>
 
 <div class="card"><div class="small" style="margin-bottom:8px">Mode</div>
@@ -156,21 +149,6 @@ table.peers{width:100%;border-collapse:collapse;font-size:13px}
 <div id="idMsg" class="small" style="margin-top:6px">Blank keeps the current ID. Only frames involving this fan update the status.</div>
 </div>
 
-<div class="card"><div class="small" style="margin-bottom:8px">Room temperatures (Domoticz IDX)</div>
-<div class="small" style="margin-bottom:8px;color:var(--mut)">Enter the Domoticz IDX of a temperature sensor per room. Each label appears on the airflow house once a value arrives over MQTT; leave 0 to hide a room.</div>
-<div class="metrics">
-<div class="row"><b>Attic</b><input type="number" min="0" id="ri0" style="width:120px;background:#26303c;color:var(--fg);border:1px solid #313d4c;border-radius:8px;padding:6px"></div>
-<div class="row"><b>Bedroom 1</b><input type="number" min="0" id="ri1" style="width:120px;background:#26303c;color:var(--fg);border:1px solid #313d4c;border-radius:8px;padding:6px"></div>
-<div class="row"><b>Bathroom</b><input type="number" min="0" id="ri2" style="width:120px;background:#26303c;color:var(--fg);border:1px solid #313d4c;border-radius:8px;padding:6px"></div>
-<div class="row"><b>Bedroom 2</b><input type="number" min="0" id="ri3" style="width:120px;background:#26303c;color:var(--fg);border:1px solid #313d4c;border-radius:8px;padding:6px"></div>
-<div class="row"><b>Kitchen</b><input type="number" min="0" id="ri4" style="width:120px;background:#26303c;color:var(--fg);border:1px solid #313d4c;border-radius:8px;padding:6px"></div>
-<div class="row"><b>Living</b><input type="number" min="0" id="ri5" style="width:120px;background:#26303c;color:var(--fg);border:1px solid #313d4c;border-radius:8px;padding:6px"></div>
-<div class="row"><b>Office</b><input type="number" min="0" id="ri6" style="width:120px;background:#26303c;color:var(--fg);border:1px solid #313d4c;border-radius:8px;padding:6px"></div>
-</div>
-<button id="riSave" style="width:100%;margin-top:10px">Save room IDs</button>
-<div id="riMsg" class="small" style="margin-top:6px"></div>
-<div id="domdiag" class="small" style="margin-top:6px;color:var(--mut)">&#8211;</div>
-</div>
 
 <div class="card"><div class="small" style="margin-bottom:8px">Settings keeper (survive Orcon power loss)</div>
 <label style="display:flex;align-items:center;gap:8px;color:var(--fg);font-size:14px"><input type="checkbox" id="ar"> Auto-restore after the unit reboots</label>
@@ -243,7 +221,6 @@ $('#idSave').onclick=()=>{
  fetch('/api/ids',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
   .then(()=>{$('#idUs').value=$('#idFan').value='';$('#idMsg').textContent='Saved.';setTimeout(refresh,300);});
 };
-if($('#riSave'))$('#riSave').onclick=()=>{var a=[];for(var i=0;i<7;i++){var el=$('#ri'+i);a.push(el&&el.value?+el.value:0);}send({roomidx:a}).then(()=>{if($('#riMsg'))$('#riMsg').textContent='Saved.';setTimeout(refresh,400);});};
 document.querySelector('[data-selftest]').onclick=()=>send({selftest:1});
 document.querySelector('[data-connect]').onclick=()=>send({connect:1});
 document.querySelector('[data-reboot]').onclick=()=>{if(confirm('Reboot the board? It is back in ~10 s.'))send({reboot:1}).then(()=>setTimeout(()=>location.reload(),10000));};
@@ -266,7 +243,7 @@ function refresh(){fetch('/api/state').then(r=>r.json()).then(s=>{
    if($('#fl_exh'))$('#fl_exh').style.animationDuration=dur(s.exhaust);
    if($('#fl_thru'))$('#fl_thru').style.opacity=s.bypass?'.15':'1';
    if($('#fl_byp'))$('#fl_byp').style.opacity=s.bypass?'1':'.15';
-   var rm=s.rooms||{};['attic','bed1','bath','bed2','kitchen','living','office'].forEach(function(k){var el=document.getElementById('rm_'+k);if(!el)return;if(rm[k]!=null){el.style.display='';el.querySelector('.v').textContent=f(rm[k])+'°';}else{el.style.display='none';}});}
+   }
  {var bt=s.bypass==null?'–':s.bypass?'open':'closed';$('#byp').textContent=bt;if($('#byp2'))$('#byp2').textContent=bt;}
   if($('#ar'))$('#ar').checked=!!s.autorestore;
   if($('#svd')&&s.saved){const nm=['Low sup','Low exh','Med sup','Med exh','High sup','High exh','Boost'];
@@ -293,8 +270,6 @@ function refresh(){fetch('/api/state').then(r=>r.json()).then(s=>{
  if($('#pl'))$('#pl').checked=!!s.plearn;
  if($('#maskids'))$('#maskids').checked=!!s.mask_ids;
  if($('#showfilter'))$('#showfilter').checked=!!s.show_filter;
- if(!window.riInit&&s.room_idx){window.riInit=1;for(var ri=0;ri<7;ri++){var rel=$('#ri'+ri);if(rel)rel.value=s.room_idx[ri]||'';}}
- if($('#domdiag'))$('#domdiag').textContent='domoticz/out: '+(s.dom_rx||0)+' msgs'+(s.dom_last?(' · last idx '+s.dom_last):'');
  if($('#filtrow'))$('#filtrow').style.display=(s.show_filter===false)?'none':'';
  $('#rssi').textContent=num(s.rssi);$('#radio').textContent=s.radio||'';
  $('#mqst').innerHTML=!s.mqtt_host?'not set':(s.mqtt_connected?'<span style="color:var(--ok)">connected</span>':'<span style="color:var(--warn)">disconnected</span>')+' · '+s.mqtt_host;
@@ -857,13 +832,6 @@ body{font:14px system-ui,sans-serif;color:var(--fg);padding:6px}
 <div class="jn e" style="left:67%;top:46%"></div>
 <div class="jn e" style="left:61%;top:78%"></div>
 <div class="pin out" id="t_out" style="left:8%;top:16%">&#8211;</div>
-<div class="pin" id="rm_attic" style="left:58%;top:23%;display:none"><span class="v">&#8211;</span> <small>attic</small></div>
-<div class="pin" id="rm_bed1" style="left:27%;top:45%;display:none"><span class="v">&#8211;</span> <small>bed</small></div>
-<div class="pin" id="rm_bath" style="left:70%;top:41%;display:none"><span class="v">&#8211;</span> <small>bath</small></div>
-<div class="pin" id="rm_bed2" style="left:44%;top:45%;display:none"><span class="v">&#8211;</span> <small>bed</small></div>
-<div class="pin" id="rm_kitchen" style="left:47%;top:65%;display:none"><span class="v">&#8211;</span> <small>kitchen</small></div>
-<div class="pin" id="rm_living" style="left:27%;top:74%;display:none"><span class="v">&#8211;</span> <small>living</small></div>
-<div class="pin" id="rm_office" style="left:87%;top:67%;display:none"><span class="v">&#8211;</span> <small>office</small></div>
 </div>
 <div class="ctrl">
 <div class="sec"><div class="clbl">Mode</div>
@@ -896,7 +864,6 @@ document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>send({timer:+b.da
 var acS=50,acE=50,acT=null,curByp=0;
 function stepAc(w,d){if(w=='s'){acS=Math.max(0,Math.min(100,acS+d));$('#supv').textContent=acS;}else{acE=Math.max(0,Math.min(100,acE+d));$('#exhv').textContent=acE;}clearTimeout(acT);acT=setTimeout(function(){send({ac_sup:acS,ac_exh:acE,ac_byp:curByp});acT=null;},800);}
 document.querySelectorAll('.ctl').forEach(b=>b.onclick=()=>stepAc(b.dataset.w,+b.dataset.step));
-const ROOMS=['attic','bed1','bath','bed2','kitchen','living','office'];
 function up(){fetch('/api/state').then(r=>r.json()).then(s=>{
  curByp=s.bypass?1:0;
  $('#w_mode').textContent=(s.mode||'–').toUpperCase();
@@ -908,8 +875,6 @@ function up(){fetch('/api/state').then(r=>r.json()).then(s=>{
  if(acT===null){acS=+s.supply||0;acE=+s.exhaust||0;$('#supv').textContent=num(s.supply);$('#exhv').textContent=num(s.exhaust);}
  var m=(s.cmd_mode&&s.cmd_mode!='unknown')?s.cmd_mode:s.mode;
  document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m===m));
- var rm=s.rooms||{};
- ROOMS.forEach(function(k){var el=document.getElementById('rm_'+k);if(!el)return;if(rm[k]!=null){el.style.display='';el.querySelector('.v').textContent=f(rm[k])+'°';}else{el.style.display='none';}});
  if($('#fl_sup'))$('#fl_sup').style.animationDuration=dur(s.supply);
  if($('#fl_exh'))$('#fl_exh').style.animationDuration=dur(s.exhaust);
  if($('#fl_thru'))$('#fl_thru').style.opacity=s.bypass?'.15':'1';
